@@ -2,8 +2,10 @@
 
 Tray app (.NET 8 WPF, no NuGet packages) that replaces Win+Shift+S and records
 the screen. One project, two flavors: lite `WinSnipper.exe` and
-`WinSnipper-OCR.exe` (`-p:EnableOcr=true`: WinRT for OCR and
-Windows.Graphics.Capture).
+`WinSnipper-OCR.exe` (`-p:EnableWinRT=true`: WinRT for Windows.Graphics.Capture,
+which records browser video). OCR was removed on 2026-11-30; the exe keeps its
+name because the elevated keep-alive task, Run value and capture registration
+point at it, and re-pointing the task needs an administrator shell.
 
 Read first: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (component map and the
 decisions behind it), then [CONTRIBUTING.md](CONTRIBUTING.md) (build, smoke
@@ -13,7 +15,7 @@ test, harnesses).
 
 | Do | Command |
 |---|---|
-| Dev build | `dotnet build -c Release` (`-p:EnableOcr=true` for the OCR flavor) |
+| Dev build | `dotnet build -c Release` (`-p:EnableWinRT=true` for the WinRT flavor) |
 | Build without touching bin/obj/dist | add `--artifacts-path <temp dir>` |
 | Publish into `dist` and restart the running app | `pwsh -File tools\winsnipper.ps1 build -Flavor both` |
 | Running? Which build? Native screenshot conflict? | `pwsh -File tools\winsnipper.ps1 status` |
@@ -88,6 +90,8 @@ integration from the WinSnipper version alone.
   `Source`: `Invalidate()` only reaches a bitmap some visual holds, and a
   detached one reshows its GPU copy of an older screen (the black-monitor bug).
   Off-screen windows are not rendered; `test-hotkey.ps1` checks this cloaked.
+  Each cached selector is one window per monitor (`SelectorPane` on the others):
+  WPF leaks a desktop-sized GPU buffer per show of a window spanning monitors.
 - In the snip path, start the clipboard copy before any disk access and keep
   disk I/O off the UI thread. The save folder can be a sleeping hard drive.
 - Screenshot key routing may write

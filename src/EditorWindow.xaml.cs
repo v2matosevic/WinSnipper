@@ -84,8 +84,6 @@ public partial class EditorWindow : Window
         BuildStylePanel();
         UpdateTitle();
         UpdateUndoButtons();
-        if (!Util.OcrSupported)
-            BtnOcr.Visibility = Visibility.Collapsed;
 
         // While the flyout is open the chip must not take the click that closes
         // it, or that same click would reopen it.
@@ -157,8 +155,8 @@ public partial class EditorWindow : Window
 
     /// <summary>
     /// Colours and stroke sizes sit inline while the bar has room for them; on a
-    /// narrow window they fold behind a colour chip and "Copy text" drops to its
-    /// icon, which is what lets a small snip open in a small window.
+    /// narrow window they fold behind a colour chip, which is what lets a small
+    /// snip open in a small window.
     /// </summary>
     private void TopBar_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -181,16 +179,12 @@ public partial class EditorWindow : Window
             InlineStyleHost.Child = null;
             FlyoutStyleHost.Child = StylePanel;
             StyleChip.Visibility = Visibility.Visible;
-            OcrLabel.Visibility = Visibility.Collapsed;
-            BtnOcr.Padding = new Thickness(8, 0, 1, 0);
         }
         else
         {
             FlyoutStyleHost.Child = null;
             InlineStyleHost.Child = StylePanel;
             StyleChip.Visibility = Visibility.Collapsed;
-            OcrLabel.Visibility = Visibility.Visible;
-            BtnOcr.ClearValue(PaddingProperty);
         }
     }
 
@@ -707,45 +701,6 @@ public partial class EditorWindow : Window
         UpdateUndoButtons();
     }
 
-    // ---------- OCR ----------
-
-    // Copy Text = "I want the text, I'm done here": copy, save, close — same
-    // philosophy as Copy & Close. On failure the editor stays open with the
-    // reason in the status bar.
-    private async void Ocr_Click(object sender, RoutedEventArgs e)
-    {
-        if (!BeginIO()) return;
-        CommitText();
-        StatusMsg.Text = "Recognizing text…";
-        try
-        {
-            string? text = await Util.OcrAsync(Composite());
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                StatusMsg.Text = text is null
-                    ? "OCR unavailable: no OCR language installed"
-                    : "No text found in the image";
-                return;
-            }
-            if (_dirty) await SaveCoreAsync(null);
-            if (!await Util.SetClipboardTextAsync(text))
-            {
-                StatusMsg.Text = "Text was not copied. Clipboard unavailable; try Copy text again.";
-                return;
-            }
-            _clipboardHandled = true; // don't clobber the text with the image on close
-            _closeApproved = true;
-            Close();
-        }
-        catch (Exception ex)
-        {
-            StatusMsg.Text = $"OCR failed: {ex.Message}";
-        }
-        finally
-        {
-            EndIO();
-        }
-    }
 
     // ---------- crop ----------
 
@@ -1104,16 +1059,13 @@ public partial class EditorWindow : Window
         }
     }
 
-    private bool _clipboardHandled;
-
     // No confirmation dialogs — closing silently saves the snip file AND refreshes
-    // the clipboard, so what you paste is always the edited image. Exception:
-    // when an action (Copy Text) already put its own payload on the clipboard.
+    // the clipboard, so what you paste is always the edited image.
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         base.OnClosing(e);
         if (_closeApproved || (!_ioBusy && !_dirty && !_needsCloseCopy)) return;
         e.Cancel = true;
-        if (!_ioBusy) Dispatcher.BeginInvoke((Action)(() => _ = FinishCloseAsync(copyImage: !_clipboardHandled || _needsCloseCopy)));
+        if (!_ioBusy) Dispatcher.BeginInvoke((Action)(() => _ = FinishCloseAsync(copyImage: true)));
     }
 }

@@ -214,6 +214,7 @@ static class Checks
         CheckCaptureFailure();
         CheckActualCapture();
         CheckSelectorShowsCurrentPixels();
+        CheckSelectorPerMonitor();
         ((IDisposable)dispatch).Dispose();
         app.Shutdown();
     }
@@ -503,6 +504,137 @@ static class Checks
         }
         finally { UnmapViewOfFile(view); }
         Console.WriteLine("PASS: a hidden, reshown and replaced selector each show the current capture (cloaked hardware render)");
+    }
+
+    static void CheckSelectorPerMonitor()
+    {
+        // One selector window across several monitors leaked a desktop-sized
+        // GPU buffer per show (1.4 GB after two days, 2026-11-30). Each window
+        // must stay on one monitor, show that monitor's part of the capture,
+        // draw its part of a drag across monitors, and repeated shows must not
+        // grow GPU memory. Every window is cloaked: nothing appears, no input.
+        var screens = System.Windows.Forms.Screen.AllScreens.Select(s => s.Bounds).ToArray();
+        if (screens.Length < 2) { Console.WriteLine("SKIP: per-monitor selector check needs two or more monitors"); return; }
+        var vs = ScreenCapture.VirtualScreenBounds();
+        int[] colors = { 0x00FF0000, 0x0000FF00, 0x000000FF, 0x00FFFF00, 0x00FF00FF, 0x0000FFFF };
+        var pixels = new int[vs.Width * vs.Height];
+        for (int i = 0; i < screens.Length; i++)
+        {
+            var s = screens[i];
+            for (int y = s.Top - vs.Y; y < s.Bottom - vs.Y; y++)
+                Array.Fill(pixels, colors[i % colors.Length], y * vs.Width + (s.Left - vs.X), s.Width);
+        }
+        var shot = BitmapSource.Create(vs.Width, vs.Height, 96, 96, PixelFormats.Bgr32, null, pixels, vs.Width * 4);
+        shot.Freeze();
+        pixels = null!;
+
+        var overlay = (SnipOverlay)CallStatic(typeof(SnipOverlay), "PrepareScreenshot")!;
+        overlay.ShowActivated = false;
+        IReadOnlyList<Window> All() =>
+            new[] { (Window)overlay }.Concat((IReadOnlyList<Window>)typeof(SnipOverlay).GetProperty("Panes", Instance)!.GetValue(overlay)!).ToList();
+        void CloakAll()
+        {
+            foreach (var w in All())
+            {
+                var h = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle();
+                int on = 1;
+                Assert(DwmSetWindowAttribute(h, 13, ref on, 4) == 0 && DwmGetWindowAttribute(h, 14, out int c, 4) == 0 && c != 0,
+                    "could not cloak a selector window; nothing was shown");
+            }
+        }
+        try
+        {
+            Call(overlay, "SetScreenshot", shot, vs);
+            CloakAll();
+            Assert(All().Count == screens.Length, $"selector has {All().Count} windows for {screens.Length} monitors");
+            overlay.Show();
+            PumpUntil(() => All().All(w => w.IsVisible));
+            var settle = Stopwatch.StartNew();
+            PumpUntil(() => settle.ElapsedMilliseconds >= 400);
+            foreach (var w in All())
+            {
+                var h = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                Assert(DwmGetWindowAttribute(h, 14, out int c, 4) == 0 && c != 0, "a selector window lost its cloak");
+                Assert(GetWindowRect(h, out var r), "selector window has no bounds");
+                int index = Array.FindIndex(screens, s => s.Left == r.Left && s.Top == r.Top && s.Right == r.Right && s.Bottom == r.Bottom);
+                Assert(index >= 0, $"selector window {r.Left},{r.Top},{r.Right},{r.Bottom} does not cover exactly one monitor");
+                uint seen = SampleCenter(h);
+                int expected = colors[index % colors.Length];
+                uint want = (uint)(((expected >> 16) & 0xFF) | (expected & 0xFF00) | ((expected & 0xFF) << 16)); // BGRX -> COLORREF
+                bool close(int shift) => Math.Abs((int)((seen >> shift) & 0xFF) - (int)((want >> shift) & 0xFF)) < 110;
+                Assert(close(0) && close(8) && close(16), $"monitor {index} selector shows 0x{seen:X6}, not its part of the capture 0x{want:X6}");
+            }
+
+            // A drag from the first monitor's middle to the second's middle.
+            var a = screens[0]; var b = screens[1];
+            var start = new Point(a.Left + a.Width / 2, a.Top + a.Height / 2);
+            var end = new Point(b.Left + b.Width / 2, b.Top + b.Height / 2);
+            typeof(SnipOverlay).GetField("_dragging", Instance)!.SetValue(overlay, true);
+            typeof(SnipOverlay).GetField("_startPx", Instance)!.SetValue(overlay, start);
+            typeof(SnipOverlay).GetField("_curPx", Instance)!.SetValue(overlay, end);
+            Call(overlay, "UpdateRegionVisuals");
+            int outlined = 0, badges = 0;
+            foreach (var w in All())
+            {
+                var visuals = w is SnipOverlay ? typeof(SnipOverlay).GetField("_visuals", Instance)!.GetValue(w)!
+                                               : w.GetType().GetProperty("Visuals", Instance)!.GetValue(w)!;
+                var pane = (Int32Rect)visuals.GetType().GetProperty("Pane", Instance)!.GetValue(visuals)!;
+                bool crossed = pane.X < Math.Max(start.X, end.X) && pane.X + pane.Width > Math.Min(start.X, end.X)
+                            && pane.Y < Math.Max(start.Y, end.Y) && pane.Y + pane.Height > Math.Min(start.Y, end.Y);
+                var outline = (System.Windows.Shapes.Rectangle)visuals.GetType().GetField("_selection", Instance)!.GetValue(visuals)!;
+                var badge = (System.Windows.Controls.Border)visuals.GetType().GetField("_badge", Instance)!.GetValue(visuals)!;
+                Assert((outline.Visibility == Visibility.Visible) == crossed, "a monitor drew a selection it does not contain, or missed one it does");
+                if (crossed) outlined++;
+                if (badge.Visibility == Visibility.Visible) badges++;
+            }
+            Assert(outlined >= 2 && badges == 1, $"drag across monitors drew {outlined} outline(s) and {badges} size badge(s)");
+            Call(overlay, "Finish", false);
+            Call(overlay, "ClearScreenshot");
+            PumpUntil(() => All().All(w => !w.IsVisible));
+            Console.WriteLine($"PASS: selector is {screens.Length} single-monitor windows, each showing its part; a cross-monitor drag draws on both with one size badge");
+
+            double? before = GpuDedicatedMb();
+            const int Shows = 12;
+            for (int i = 0; i < Shows; i++)
+            {
+                Call(overlay, "SetScreenshot", shot, vs);
+                CloakAll();
+                overlay.Show();
+                var shown = Stopwatch.StartNew();
+                PumpUntil(() => shown.ElapsedMilliseconds >= 250);
+                Call(overlay, "Finish", false);
+                Call(overlay, "ClearScreenshot");
+                var hidden = Stopwatch.StartNew();
+                PumpUntil(() => hidden.ElapsedMilliseconds >= 80);
+            }
+            double? after = GpuDedicatedMb();
+            if (before is null || after is null) Console.WriteLine("SKIP: GPU process memory counter unavailable");
+            else
+            {
+                double frameMb = (double)vs.Width * vs.Height * 4 / (1 << 20);
+                Assert(after - before < frameMb * 2,
+                    $"{Shows} selector shows grew GPU memory by {after - before:F0} MB (one desktop frame is {frameMb:F0} MB)");
+                Console.WriteLine($"PASS: {Shows} selector shows grew GPU memory by {after - before:F0} MB (leak was one {frameMb:F0} MB frame per show)");
+            }
+        }
+        finally { overlay.Close(); }
+    }
+
+    static double? GpuDedicatedMb()
+    {
+        var psi = new ProcessStartInfo("typeperf", $"\"\\GPU Process Memory(pid_{Environment.ProcessId}*)\\Dedicated Usage\" -sc 1")
+        { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+        try
+        {
+            using var p = Process.Start(psi)!;
+            string output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            var line = output.Split('\n').FirstOrDefault(l => l.StartsWith("\"") && char.IsDigit(l.ElementAtOrDefault(1)));
+            if (line is null) return null;
+            return line.Trim().Split(',').Skip(1)
+                .Sum(v => double.Parse(v.Trim('"', '\r'), System.Globalization.CultureInfo.InvariantCulture)) / (1 << 20);
+        }
+        catch { return null; }
     }
 
     static uint SampleCenter(IntPtr hwnd)

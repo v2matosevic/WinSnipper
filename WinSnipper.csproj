@@ -2,21 +2,29 @@
 
   <!--
     Two flavors from one codebase:
-      default            -> lite build, plain net8.0-windows, tiny exe, no OCR
-      /p:EnableOcr=true  -> windows10 TFM exposes WinRT (Windows.Media.Ocr); adds ~24 MB
+      default              -> lite build, plain net8.0-windows, tiny exe; records
+                              with Desktop Duplication, then GDI
+      /p:EnableWinRT=true  -> windows10 TFM exposes WinRT for Windows.Graphics.Capture,
+                              the only API that records browser video (MPO planes)
+                              instead of black; adds ~24 MB
+    OCR was removed on 2026-11-30. The WinRT flavor still publishes as
+    WinSnipper-OCR.exe: the elevated keep-alive task, the Run value and the
+    Windows capture registration all name that file, and re-pointing the task
+    needs an administrator shell. /p:EnableOcr=true is accepted as the old name.
   -->
   <PropertyGroup>
-    <EnableOcr Condition="'$(EnableOcr)' == ''">false</EnableOcr>
+    <EnableWinRT Condition="'$(EnableWinRT)' == '' and '$(EnableOcr)' == 'true'">true</EnableWinRT>
+    <EnableWinRT Condition="'$(EnableWinRT)' == ''">false</EnableWinRT>
   </PropertyGroup>
 
   <!-- 22621 SDK projection adds Windows.Graphics.Capture border control; the
        app still runs on 19041+ (newer APIs are guarded with try/catch). -->
-  <PropertyGroup Condition="'$(EnableOcr)' == 'true'">
+  <PropertyGroup Condition="'$(EnableWinRT)' == 'true'">
     <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
-    <DefineConstants>$(DefineConstants);OCR;WINRT</DefineConstants>
+    <DefineConstants>$(DefineConstants);WINRT</DefineConstants>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(EnableOcr)' != 'true'">
+  <PropertyGroup Condition="'$(EnableWinRT)' != 'true'">
     <TargetFramework>net8.0-windows</TargetFramework>
   </PropertyGroup>
 
@@ -33,10 +41,10 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;artifacts/**</DefaultItemExcludes>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\icon.ico</ApplicationIcon>
-    <Version>0.9.4</Version>
+    <Version>0.9.5</Version>
     <Authors>Marko Matošević</Authors>
     <Company>Version2</Company>
-    <Description>Ultra-lightweight Win+Shift+S replacement: snip, floating thumbnail, annotate, OCR, paste.</Description>
+    <Description>Ultra-lightweight Win+Shift+S replacement: snip, floating thumbnail, annotate, paste, record.</Description>
     <RepositoryUrl>https://github.com/v2matosevic/WinSnipper</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <!-- WFAC010: WinForms analyzer flags the manifest DPI block, but WPF needs PerMonitorV2 declared there. -->

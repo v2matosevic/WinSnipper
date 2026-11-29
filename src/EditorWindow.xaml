@@ -175,10 +175,6 @@
                     <Button x:Name="BtnRedo" Style="{StaticResource Ws.IconBtn}" Click="Redo_Click"
                             Content="{StaticResource Ico.Redo}" ToolTip="Redo  (Ctrl+Y)"/>
                     <Rectangle Style="{StaticResource Ws.Divider}"/>
-                    <Button x:Name="BtnOcr" Style="{StaticResource Ws.Btn}" Click="Ocr_Click"
-                            Tag="{StaticResource Ico.ScanText}" ToolTip="Copy all the text in the image (OCR) and close">
-                        <TextBlock x:Name="OcrLabel" Text="Copy text"/>
-                    </Button>
                     <Button Style="{StaticResource Ws.Btn}" Content="ADE" Click="AttachCapture_Click" ToolTip="Add this edited screenshot to a chosen agent draft"/>
                     <Button Style="{StaticResource Ws.IconBtn}" Click="Save_Click"
                             Content="{StaticResource Ico.Save}" ToolTip="Save  (Ctrl+S): overwrites the snip file"/>

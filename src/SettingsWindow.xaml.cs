@@ -41,8 +41,7 @@ public partial class SettingsWindow : Window
         AutoDeleteCheck.Checked += (_, _) => AutoDeleteCombo.IsEnabled = true;
         AutoDeleteCheck.Unchecked += (_, _) => AutoDeleteCombo.IsEnabled = false;
 
-        VersionText.Text = $"WinSnipper {Util.AppVersion}{(Util.OcrSupported ? " (OCR)" : "")}";
-        RefreshOcrStatus();
+        VersionText.Text = $"WinSnipper {Util.AppVersion}";
         RefreshCaptureDefault();
         Activated += (_, _) =>
         {
@@ -144,47 +143,6 @@ public partial class SettingsWindow : Window
         }
         Dispatcher.BeginInvoke(StopCapture);
         return true;
-    }
-
-    // ---------- OCR ----------
-
-    private void RefreshOcrStatus()
-    {
-        if (!Util.OcrSupported)
-        {
-            OcrSection.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        string? engine = Util.OcrEngineLanguage();
-        string userTag = Util.UserLanguageTag();
-
-        if (engine is null)
-        {
-            OcrStatusText.Text = "No OCR language installed — Copy Text won't work";
-            OcrInstallBtn.Content = $"Install {userTag}…";
-            OcrInstallBtn.Visibility = Visibility.Visible;
-            OcrHint.Visibility = Visibility.Visible;
-        }
-        else if (!Util.UserLanguageOcrInstalled())
-        {
-            OcrStatusText.Text = $"Using: {engine} (your language's OCR pack is missing)";
-            OcrInstallBtn.Content = $"Install {userTag}…";
-            OcrInstallBtn.Visibility = Visibility.Visible;
-            OcrHint.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            OcrStatusText.Text = $"Using: {engine}";
-            OcrInstallBtn.Visibility = Visibility.Collapsed;
-            OcrHint.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private void OcrInstall_Click(object sender, RoutedEventArgs e)
-    {
-        Util.LaunchOcrPackInstall(Util.UserLanguageTag());
-        OcrStatusText.Text = "Installing — approve the admin prompt, then restart WinSnipper";
     }
 
     // ---------- fields ----------

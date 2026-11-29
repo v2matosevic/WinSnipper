@@ -17,7 +17,7 @@ MP4 → trim → paste as a file.**
 
 Single-file exe. .NET 8 + WPF, no external packages — video encoding is
 hand-rolled Media Foundation interop, capture is Windows.Graphics.Capture /
-DXGI Desktop Duplication. OCR ships as a separate
+DXGI Desktop Duplication. Windows.Graphics.Capture ships as a separate
 flavor so the lightweight build stays lightweight.
 
 ## Install
@@ -34,7 +34,7 @@ Two flavors:
 | File | Size | What you get |
 |---|---|---|
 | `WinSnipper.exe` | ~0.86 MiB | The full flow — snip, record, trim, thumbnail, annotate, redact, history |
-| `WinSnipper-OCR.exe` | ~26.26 MiB | Everything above + **Copy Text** (Windows OCR) + Windows.Graphics.Capture recording (records hardware-overlay video — browser video playback — that other capture paths show as black) |
+| `WinSnipper-OCR.exe` | ~26.26 MiB | Everything above + Windows.Graphics.Capture recording (records hardware-overlay video — browser video playback — that other capture paths show as black). OCR text copy was removed after 0.9.4; the file keeps its name so existing installs keep working. |
 
 Both need the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
 Tick *Start with Windows* in Settings if it earns a permanent spot.
@@ -58,7 +58,7 @@ Using Claude Code, Copilot, or any agent with shell access? Paste this:
 
 > Install WinSnipper for me: download the latest release from
 > https://github.com/v2matosevic/WinSnipper/releases/latest — the asset is
-> `WinSnipper.exe` (lite) or `WinSnipper-OCR.exe` (adds OCR text copy; I'll tell
+> `WinSnipper.exe` (lite) or `WinSnipper-OCR.exe` (records browser video; I'll tell
 > you which I want) — into `%LOCALAPPDATA%\WinSnipper\`, make sure the .NET 8
 > Desktop Runtime is installed (`winget install Microsoft.DotNet.DesktopRuntime.8`),
 > then run the exe. It lives in the tray; Win+Shift+S takes a screenshot.
@@ -124,8 +124,7 @@ killed or crashed hard — that is the signature to look for. Stack traces go to
    **redact/pixelate** (hide API keys and secrets before sharing), crop,
    7 colors, 4 stroke sizes, undo/redo, zoom. The window opens at the size of
    the snip; on a narrow window the colors and sizes fold behind a color chip.
-   **Copy Text** runs Windows OCR over the snip and puts the recognized text on
-   the clipboard. **Copy & Close** (Ctrl+Enter) puts the annotated image on the
+   **Copy & Close** (Ctrl+Enter) puts the annotated image on the
    clipboard and exits — no confirmation dialogs, ever. Closing always saves
    silently and refreshes the clipboard, so what you paste is what you drew.
 
@@ -210,7 +209,7 @@ file in `Recordings\`.
 
 Details that matter:
 
-- **Capture ladder**: Windows.Graphics.Capture (OCR flavor — the only API
+- **Capture ladder**: Windows.Graphics.Capture (`WinSnipper-OCR.exe` flavor — the only API
   that sees hardware-overlay/MPO video planes, i.e. browser video playback)
   → DXGI Desktop Duplication → GDI. `%APPDATA%\WinSnipper\recorder.log`
   records which path each recording used.
@@ -263,24 +262,6 @@ Tray icon → **Settings…**
 - Start with Windows
 
 Stored in `%APPDATA%\WinSnipper\settings.json`.
-
-## OCR languages
-
-OCR lives in the `WinSnipper-OCR.exe` flavor (the lite build hides all OCR UI).
-"Copy Text" uses Windows' built-in OCR. It picks the best engine it can find:
-Croatian → your profile languages → English → anything installed.
-
-OCR language packs are Windows components, so they can't ship inside the app —
-but WinSnipper's **Settings** shows your OCR status and offers a **one-click
-install** of the pack for your language (a UAC prompt + ~1 minute download).
-Equivalent manual command from an admin PowerShell:
-
-```powershell
-Add-WindowsCapability -Online -Name "Language.OCR~~~hr-HR~0.0.1.0"  # your tag here
-```
-
-Small snips are upscaled automatically before recognition, which significantly
-improves accuracy on terminal-size text.
 
 ## Build
 

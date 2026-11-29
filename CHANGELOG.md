@@ -1,5 +1,21 @@
 ﻿# Changelog
 
+## Unreleased: 0.9.5 candidate (2026-11-30)
+
+- Stop the screenshot and recording selectors from filling graphics memory. A
+  selection window spanning several monitors made WPF keep one desktop-sized
+  GPU buffer every time it was shown and never free it: 25 MB per snip on three
+  1080p monitors, 1.4 GB after two days of use (Task Manager's "GPU memory").
+  The selector is now one window per monitor; 30 cloaked shows stay flat at
+  150 MB where the old window reached 1,070 MB, and dragging costs the same
+  2 to 3 ms per frame. `test-hotkey.ps1` checks the window layout, each
+  monitor's pixels, a cross-monitor drag and GPU memory across repeated shows.
+- Remove OCR (Copy text in the editor and thumbnail, the Settings language
+  section). The WinRT flavor stays for Windows.Graphics.Capture, which records
+  browser video, and keeps the file name `WinSnipper-OCR.exe` so the elevated
+  keep-alive task, startup entry and Windows capture registration keep working.
+  Build it with `-p:EnableWinRT=true` (`-p:EnableOcr=true` still works).
+
 ## Unreleased: 0.9.4 candidate (2026-11-21)
 
 Fix what three weeks of real use on 0.9.3 showed: failures after a .NET

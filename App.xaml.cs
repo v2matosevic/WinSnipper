@@ -47,7 +47,7 @@ public partial class App : Application
             return;
         }
 
-        // Headless smoke test: capture the screen, write a PNG, OCR it, exit.
+        // Headless smoke test: capture the screen, write a PNG, record and trim, exit.
         // Must stay async — blocking on WinRT from the STA thread deadlocks.
         if (e.Args.Contains("--selftest"))
         {
@@ -392,8 +392,6 @@ public partial class App : Application
             // Snips are encoded on a worker now, so prove a capture really can
             // be read off the thread that took it.
             await Task.Run(() => Util.SavePng(shot, Path.Combine(Util.SnipsDir, "_selftest.png")));
-            string? ocr = Util.OcrSupported ? await Util.OcrAsync(shot) : "(OCR not in this build)";
-            File.WriteAllText(Path.Combine(Util.SnipsDir, "_selftest.txt"), ocr ?? "(OCR unavailable)");
 
             // Recording round-trip: 2s of a screen corner → MP4 → trim to the middle 1s.
             string vid = Path.Combine(Util.SnipsDir, "_selftest.mp4");

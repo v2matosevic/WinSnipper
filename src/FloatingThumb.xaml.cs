@@ -66,15 +66,12 @@ public partial class FloatingThumb : Window
         _img = image;
         Thumb.Source = image;
         UpdateToolTip();
-        if (!Util.OcrSupported)
-            OcrMenuItem.Visibility = Visibility.Collapsed;
         if (isVideo)
         {
             AttachCaptureMenuItem.Visibility = Visibility.Collapsed;
             // Image-only actions make no sense for an MP4.
             EditMenuItem.Visibility = Visibility.Collapsed;
             CopyMenuItem.Visibility = Visibility.Collapsed;
-            OcrMenuItem.Visibility = Visibility.Collapsed;
             TrimMenuItem.Visibility = Visibility.Visible;
             CopyFileMenuItem.Visibility = Visibility.Visible;
             OpenDefaultMenuItem.Header = "Open in default player";
@@ -417,20 +414,6 @@ public partial class FloatingThumb : Window
     private async void CopyFile_Click(object sender, RoutedEventArgs e)
     {
         if (await EnsureSavedAsync() && !_closed) await ObserveCopyAsync(Util.SetClipboardFileAsync(_path));
-    }
-
-    private async void CopyText_Click(object sender, RoutedEventArgs e)
-    {
-        _pinned = true; // OCR can take a moment — don't fade away mid-work
-        _dismissTimer.Stop();
-        try
-        {
-            string? text = await Util.OcrAsync(_img);
-            if (string.IsNullOrWhiteSpace(text)) return;
-            await ObserveCopyAsync(Util.SetClipboardTextAsync(text));
-            if (!_copyFailed) Close();
-        }
-        catch (Exception ex) { DeliveryStatus.Text = $"OCR failed: {ex.Message}"; DeliveryStatus.Visibility = Visibility.Visible; }
     }
 
     private async void CopyPath_Click(object sender, RoutedEventArgs e)

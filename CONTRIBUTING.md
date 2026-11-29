@@ -8,7 +8,7 @@ APIs over NuGet dependencies, and simplicity over configurability.
 
 ```powershell
 dotnet build -c Release                      # lite flavor (net8.0-windows)
-dotnet build -c Release /p:EnableOcr=true    # OCR/WinRT flavor (net8.0-windows10.0.22621.0)
+dotnet build -c Release /p:EnableWinRT=true  # WinRT flavor, WinSnipper-OCR.exe (net8.0-windows10.0.22621.0)
 .\bin\Release\net8.0-windows\WinSnipper.exe
 ```
 
@@ -22,12 +22,12 @@ Use this script for `dist` builds: it suppresses the keep-alive watchdog while
 replacing the executables and restarts the app if it was running. Direct
 publishing to `dist` can fail when the watchdog relaunches a locked executable.
 
-Smoke test (screenshot + OCR + a 2 s screen recording + a trim round-trip;
+Smoke test (screenshot + a 2 s screen recording + a trim round-trip;
 exit code 0 = pass):
 
 ```powershell
 .\WinSnipper.exe --selftest
-# writes _selftest.png/.txt/.mp4/_selftest_trim.mp4 to the snips folder;
+# writes _selftest.png/.mp4/_selftest_trim.mp4 to the snips folder;
 # on failure also _selftest_error.txt. Recording diagnostics land in
 # %APPDATA%\WinSnipper\recorder.log.
 ```

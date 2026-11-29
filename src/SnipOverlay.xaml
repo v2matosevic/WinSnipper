@@ -35,7 +35,10 @@
         </Style>
     </Window.Resources>
     <Grid x:Name="RootGrid">
-        <Image x:Name="ScreenImage" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+        <!-- Sized to the whole capture and offset to this window's monitor in code. -->
+        <Canvas IsHitTestVisible="False">
+            <Image x:Name="ScreenImage" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+        </Canvas>
         <Path x:Name="DimPath" Fill="#59000000" IsHitTestVisible="False"/>
         <Canvas IsHitTestVisible="False">
             <Rectangle x:Name="SelRect" Stroke="#FF53A7FF" StrokeThickness="1.5" Visibility="Collapsed"/>

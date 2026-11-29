@@ -14,12 +14,21 @@ namespace WinSnipper;
 /// shows a frozen screenshot; for recordings it runs "live" (transparent over
 /// the real desktop, so nothing appears to freeze). All selection math is in
 /// physical screen pixels so results are pixel-exact regardless of DPI.
+///
+/// The reusable selector is one window per monitor: this one on the cursor's
+/// monitor (mode bar, keyboard, modal loop) and a <see cref="SelectorPane"/>
+/// on each other monitor. A single window across several monitors leaked one
+/// desktop-sized GPU buffer per show.
 /// </summary>
 public partial class SnipOverlay : Window
 {
     private enum PickMode { Region, Window, Screen }
 
-    private Int32Rect _vs;
+    private Int32Rect _vs; // the captured virtual screen; SelectionPx is relative to it
+    private readonly SelectorVisuals _visuals;
+    private readonly List<SelectorPane> _panes = new();
+    private Rect? _selectionPx; // what the panes draw, physical screen px
+    private string? _badge;
     private readonly bool _live;
     private PickMode _mode = PickMode.Region;
     private bool _dragging;
@@ -34,14 +43,6 @@ public partial class SnipOverlay : Window
     private Point _curPx;
     private bool _visualsQueued;
     private bool _recordingSelection;
-
-    // The dim is one reused geometry: even-odd over [whole overlay, selection]
-    // paints exactly what a boolean Exclude painted, without asking WPF to
-    // combine two rectangles and allocate three objects on every mouse move
-    // across a 5760-pixel-wide overlay.
-    private readonly RectangleGeometry _dimOuter = new();
-    private readonly RectangleGeometry _dimHole = new();
-    private Rect? _dimSelection;
 
     // Hover target for Window/Screen modes, in physical screen px.
     private Int32Rect? _hover;
@@ -91,6 +92,7 @@ public partial class SnipOverlay : Window
         InitializeComponent();
         if (live)
             Background = Brushes.Transparent; // after InitializeComponent — XAML sets Black
+        _visuals = new SelectorVisuals(RootGrid, ScreenImage, DimPath, SelRect, SizeBadge, SizeText);
         Closed += (_, _) =>
         {
             IsClosed = true;
@@ -98,14 +100,23 @@ public partial class SnipOverlay : Window
             if (ReferenceEquals(_visibleOverlay, this)) _visibleOverlay = null;
             if (_reusable) ScreenCapture.RetireShared(ScreenImage.Source);
             ScreenImage.Source = null;
+            foreach (var pane in _panes) pane.Close();
+            _panes.Clear();
         };
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) _visibleOverlay = this;
+            if (IsVisible)
+            {
+                _visibleOverlay = this;
+                // Shown after the modal loop has disabled the app's other
+                // windows, so the panes stay enabled for the mouse.
+                foreach (var pane in _panes) pane.Show();
+            }
             else
             {
                 CancelPendingVisuals();
                 if (ReferenceEquals(_visibleOverlay, this)) _visibleOverlay = null;
+                foreach (var pane in _panes) pane.Hide();
             }
         };
         Closing += (_, e) =>
@@ -118,13 +129,10 @@ public partial class SnipOverlay : Window
                 Finish(false);
             }
         };
-        var dim = new GeometryGroup { FillRule = FillRule.EvenOdd };
-        dim.Children.Add(_dimOuter);
-        dim.Children.Add(_dimHole);
-        DimPath.Data = dim;
-        RootGrid.SizeChanged += (_, _) => UpdateDim(_dimSelection);
+        RootGrid.SizeChanged += (_, _) => RedrawPanes();
         _vs = virtualScreenPx;
         _live = live;
+        _visuals.Place(virtualScreenPx, virtualScreenPx);
         if (live)
         {
             ScreenImage.Visibility = Visibility.Collapsed;
@@ -136,7 +144,8 @@ public partial class SnipOverlay : Window
         Loaded += (_, _) =>
         {
             if (ShowActivated) { Activate(); Focus(); }
-            UpdateDim(null);
+            Place();
+            RedrawPanes();
             PositionModeBar();
         };
         PositionModeBar();
@@ -145,12 +154,69 @@ public partial class SnipOverlay : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        var hwnd = new WindowInteropHelper(this).Handle;
-        MoveWindow(hwnd, _vs.X, _vs.Y, _vs.Width, _vs.Height, false);
+        Place();
     }
 
+    /// <summary>Puts this window on its monitor and fits the image to it.</summary>
+    private void Place()
+    {
+        var pane = _visuals.Pane;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+            MoveWindow(hwnd, pane.X, pane.Y, pane.Width, pane.Height, false);
+        _visuals.Place(pane, _vs);
+    }
+
+    /// <summary>
+    /// Splits the capture into one window per monitor: this one on the
+    /// cursor's monitor, a pane on each other. Bounds that cover no monitor
+    /// (tests) keep a single window over the whole capture.
+    /// </summary>
+    private void LayoutPanes(Int32Rect bounds)
+    {
+        _vs = bounds;
+        var monitors = new List<Int32Rect>();
+        foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+        {
+            var r = System.Drawing.Rectangle.Intersect(screen.Bounds,
+                new System.Drawing.Rectangle(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+            if (r.Width > 0 && r.Height > 0) monitors.Add(new Int32Rect(r.X, r.Y, r.Width, r.Height));
+        }
+        if (_live || monitors.Count == 0) monitors = new List<Int32Rect> { bounds };
+        var cursor = CursorPx();
+        var mine = monitors.FirstOrDefault(m => cursor.X >= m.X && cursor.X < m.X + m.Width
+                                              && cursor.Y >= m.Y && cursor.Y < m.Y + m.Height, monitors[0]);
+        monitors.Remove(mine);
+
+        // Reuse the hidden panes. A pane stays on its monitor; one moves only
+        // when the cursor's monitor changed, to the monitor this window left.
+        var free = new List<SelectorPane>(_panes);
+        var assigned = new SelectorPane?[monitors.Count];
+        for (int i = 0; i < monitors.Count; i++)
+        {
+            assigned[i] = free.FirstOrDefault(p => p.Visuals.Pane == monitors[i]);
+            if (assigned[i] is { } kept) free.Remove(kept);
+        }
+        _panes.Clear();
+        for (int i = 0; i < monitors.Count; i++)
+        {
+            var pane = assigned[i];
+            if (pane is null && free.Count > 0) { pane = free[0]; free.RemoveAt(0); }
+            pane ??= new SelectorPane(this);
+            pane.Place(monitors[i], bounds, ScreenImage.Source, _live);
+            _panes.Add(pane);
+        }
+        foreach (var extra in free) extra.Close();
+
+        _visuals.Place(mine, bounds);
+        Place();
+    }
+
+    /// <summary>Selector panes on the other monitors (tests cloak them).</summary>
+    internal IReadOnlyList<Window> Panes => _panes;
+
     /// <summary>Parse and lay out an empty screenshot overlay while idle.
-    /// Retain its hidden HWND, but no desktop pixels or visible window.</summary>
+    /// Retain its hidden HWNDs, but no desktop pixels or visible window.</summary>
     internal static SnipOverlay PrepareScreenshot()
     {
         var overlay = new SnipOverlay(ScreenCapture.VirtualScreenBounds(), live: false);
@@ -161,6 +227,7 @@ public partial class SnipOverlay : Window
             content.Arrange(new Rect(0, 0, 400, 300));
         }
         new WindowInteropHelper(overlay).EnsureHandle();
+        overlay.LayoutPanes(overlay._vs);
         return overlay;
     }
 
@@ -171,15 +238,11 @@ public partial class SnipOverlay : Window
         SelectionPx = _hover = null;
         _windows = _screens = null;
         _startPx = _curPx = default;
-        ReleaseMouseCapture();
+        ReleasePointer();
         SetMode(PickMode.Region);
-        SelRect.Visibility = SizeBadge.Visibility = Visibility.Collapsed;
-        _vs = bounds; // Monitors may have changed since preparation.
         ScreenImage.Source = screenshot;
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
-            MoveWindow(hwnd, bounds.X, bounds.Y, bounds.Width, bounds.Height, false);
-        UpdateDim(null);
+        LayoutPanes(bounds); // Monitors and the cursor may have moved since preparation.
+        ShowSelection(null, null);
         PositionModeBar();
     }
 
@@ -195,11 +258,12 @@ public partial class SnipOverlay : Window
     private void PositionModeBar()
     {
         var monitor = Monitors.FromCursor();
+        var origin = _visuals.Pane;
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         ModeBar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double left = (monitor.Left - _vs.X) / scale + Math.Max(8, (monitor.Width / scale - ModeBar.DesiredSize.Width) / 2);
+        double left = (monitor.Left - origin.X) / scale + Math.Max(8, (monitor.Width / scale - ModeBar.DesiredSize.Width) / 2);
         ModeBar.HorizontalAlignment = HorizontalAlignment.Left;
-        ModeBar.Margin = new Thickness(left, (monitor.Top - _vs.Y) / scale + 20, 0, 0);
+        ModeBar.Margin = new Thickness(left, (monitor.Top - origin.Y) / scale + 20, 0, 0);
     }
 
     internal bool ShowScreenshotSelection()
@@ -220,7 +284,7 @@ public partial class SnipOverlay : Window
         _windows = _screens = null;
         _hover = SelectionPx = null;
         _dragging = false;
-        ReleaseMouseCapture();
+        ReleasePointer();
     }
 
     /// <summary>
@@ -259,8 +323,7 @@ public partial class SnipOverlay : Window
         CancelPendingVisuals();
         _dragging = false;
         _hover = null;
-        SelRect.Visibility = SizeBadge.Visibility = Visibility.Collapsed;
-        UpdateDim(null);
+        ShowSelection(null, null);
         if (_mode == PickMode.Window) _windows ??= EnumerateWindowRects();
         if (_mode == PickMode.Screen) _screens ??= EnumerateScreenRects();
         RefreshHover();
@@ -288,20 +351,55 @@ public partial class SnipOverlay : Window
 
     // ---------- mouse ----------
 
+    // The panes on the other monitors forward their mouse here. Positions are
+    // always read from the cursor in screen pixels, so it does not matter
+    // which window the event arrived on.
+
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
         if (ModeBar.IsMouseOver) return;
-        if (_mode != PickMode.Region) return;
-        _dragging = true;
-        _startPx = _curPx = CursorPx();
-        CaptureMouse();
-        UpdateRegionVisuals();
+        PointerDown(this);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        PointerMove();
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        PointerUp(ModeBar.IsMouseOver);
+    }
+
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        PointerCancel();
+    }
+
+    /// <summary>Starts a region drag; the window it began on keeps the mouse.</summary>
+    internal void PointerDown(UIElement source)
+    {
+        if (_done || _mode != PickMode.Region) return;
+        _dragging = true;
+        _startPx = _curPx = CursorPx();
+        source.CaptureMouse();
+        UpdateRegionVisuals();
+    }
+
+    internal void PointerCancel() => Finish(false);
+
+    private static void ReleasePointer()
+    {
+        if (Mouse.Captured is not null) Mouse.Capture(null);
+    }
+
+    internal void PointerMove()
+    {
+        if (_done) return;
         if (_mode == PickMode.Region)
         {
             if (!_dragging) return;
@@ -338,10 +436,9 @@ public partial class SnipOverlay : Window
         else RefreshHover();
     }
 
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    internal void PointerUp(bool overModeBar)
     {
-        base.OnMouseLeftButtonUp(e);
-        if (ModeBar.IsMouseOver && !_dragging) return;
+        if (_done || (overModeBar && !_dragging)) return;
 
         if (_mode != PickMode.Region)
         {
@@ -353,7 +450,7 @@ public partial class SnipOverlay : Window
 
         if (!_dragging) return;
         _dragging = false;
-        ReleaseMouseCapture();
+        ReleasePointer();
         _curPx = CursorPx();
 
         int x = (int)Math.Round(Math.Min(_startPx.X, _curPx.X)) - _vs.X;
@@ -378,12 +475,6 @@ public partial class SnipOverlay : Window
 
         SelectionPx = new Int32Rect(x, y, w, h);
         Finish(true);
-    }
-
-    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
-    {
-        base.OnMouseRightButtonDown(e);
-        Finish(false);
     }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
@@ -412,6 +503,7 @@ public partial class SnipOverlay : Window
         if (_done) return;
         _done = true;
         CancelPendingVisuals();
+        ReleasePointer();
         if (_reusable)
         {
             _accepted = ok;
@@ -446,71 +538,43 @@ public partial class SnipOverlay : Window
 
     private void ShowHighlight(Int32Rect? rectPx)
     {
-        if (rectPx is not { } r)
-        {
-            SelRect.Visibility = Visibility.Collapsed;
-            SizeBadge.Visibility = Visibility.Collapsed;
-            UpdateDim(null);
-            return;
-        }
-        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        var a = ToDip(new Point(r.X, r.Y), scale);
-        var b = ToDip(new Point(r.X + r.Width, r.Y + r.Height), scale);
-        DrawSelection(new Rect(a, b), r.Width, r.Height);
+        if (rectPx is not { } r) ShowSelection(null, null);
+        else ShowSelection(new Rect(r.X, r.Y, r.Width, r.Height), $"{r.Width} × {r.Height}");
     }
 
     private void UpdateRegionVisuals()
     {
-        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        var a = ToDip(_startPx, scale);
-        var b = ToDip(_curPx, scale);
         int pw = (int)Math.Round(Math.Abs(_curPx.X - _startPx.X));
         int ph = (int)Math.Round(Math.Abs(_curPx.Y - _startPx.Y));
-        DrawSelection(new Rect(a, b), pw, ph);
+        ShowSelection(new Rect(_startPx, _curPx), $"{pw} × {ph}");
     }
 
-    private void DrawSelection(Rect r, int pxWidth, int pxHeight)
+    /// <summary>Draws one selection (physical screen px) across every monitor.</summary>
+    private void ShowSelection(Rect? selectionPx, string? badge)
     {
-        SelRect.Visibility = Visibility.Visible;
-        System.Windows.Controls.Canvas.SetLeft(SelRect, r.X);
-        System.Windows.Controls.Canvas.SetTop(SelRect, r.Y);
-        SelRect.Width = r.Width;
-        SelRect.Height = r.Height;
-
-        UpdateDim(r);
-
-        string label = $"{pxWidth} × {pxHeight}";
-        bool sizeChanged = SizeText.Text != label;
-        if (sizeChanged) SizeText.Text = label;
-        SizeBadge.Visibility = Visibility.Visible;
-        if (sizeChanged || SizeBadge.DesiredSize.Width == 0)
-            SizeBadge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double bw = SizeBadge.DesiredSize.Width;
-        double bh = SizeBadge.DesiredSize.Height;
-        double bx = Math.Clamp(r.Right - bw, 4, Math.Max(4, RootGrid.ActualWidth - bw - 4));
-        double by = r.Bottom + 8;
-        if (by + bh > RootGrid.ActualHeight - 4) by = r.Bottom - bh - 8;
-        System.Windows.Controls.Canvas.SetLeft(SizeBadge, bx);
-        System.Windows.Controls.Canvas.SetTop(SizeBadge, by);
+        _selectionPx = selectionPx;
+        _badge = badge;
+        RedrawPanes();
     }
 
-    private void UpdateDim(Rect? selection)
+    /// <summary>
+    /// Redraws the current selection in this window and every pane. The size
+    /// badge goes to the monitor holding the selection's bottom-right corner.
+    /// </summary>
+    internal void RedrawPanes()
     {
-        _dimSelection = selection;
-        var full = new Rect(0, 0, RootGrid.ActualWidth, RootGrid.ActualHeight);
-        if (_dimOuter.Rect != full) _dimOuter.Rect = full; // only the hole moves during a drag
-        if (selection is not { } r)
+        SelectorVisuals? badgeOwner = null;
+        if (_selectionPx is { } s)
         {
-            _dimHole.Rect = Rect.Empty;
-            return;
+            double cx = s.Right - 1, cy = s.Bottom - 1;
+            bool Holds(SelectorVisuals v) => cx >= v.Pane.X && cx < v.Pane.X + v.Pane.Width
+                                          && cy >= v.Pane.Y && cy < v.Pane.Y + v.Pane.Height;
+            badgeOwner = Holds(_visuals) ? _visuals : _panes.Select(p => p.Visuals).FirstOrDefault(Holds) ?? _visuals;
         }
-        // A hole reaching past the overlay would invert under even-odd.
-        r.Intersect(full);
-        _dimHole.Rect = r.IsEmpty ? Rect.Empty : r;
+        _visuals.Draw(_selectionPx, ReferenceEquals(badgeOwner, _visuals) ? _badge : null);
+        foreach (var pane in _panes)
+            pane.Visuals.Draw(_selectionPx, ReferenceEquals(badgeOwner, pane.Visuals) ? _badge : null);
     }
-
-    private Point ToDip(Point px, double scale) =>
-        new((px.X - _vs.X) / scale, (px.Y - _vs.Y) / scale);
 
     private static Point CursorPx()
     {

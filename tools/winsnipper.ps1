@@ -83,7 +83,8 @@ function Test-ElevatedTask {
     return ($null -ne $task -and [string]$task.Principal.RunLevel -eq 'Highest')
 }
 
-# The OCR flavor is the one Marko runs; fall back to lite if that's all there is.
+# The WinRT flavor (still named WinSnipper-OCR.exe, see WinSnipper.csproj) is the one
+# Marko runs: it records browser video. Fall back to lite if that's all there is.
 function Get-Exe {
     $ocr  = Join-Path $DistDir 'WinSnipper-OCR.exe'
     $lite = Join-Path $DistDir 'WinSnipper.exe'
@@ -301,7 +302,7 @@ function Invoke-Build {
                 '-r', 'win-x64',
                 '--self-contained', 'false',
                 '-p:PublishSingleFile=true',
-                "-p:EnableOcr=$($t.Ocr.ToString().ToLower())",
+                "-p:EnableWinRT=$($t.Ocr.ToString().ToLower())",
                 '-o', $stage,
                 '-v', 'quiet', '--nologo'
             )
@@ -390,7 +391,7 @@ function Install-Shortcuts {
         }
         $lnk.WorkingDirectory = $DistDir
         $lnk.IconLocation     = $exe
-        $lnk.Description      = 'WinSnipper - snip, annotate, OCR, record'
+        $lnk.Description      = 'WinSnipper - snip, annotate, record'
         $lnk.Save()
     }
     Write-Ok 'Desktop and Start Menu shortcuts created.'

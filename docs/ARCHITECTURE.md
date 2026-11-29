@@ -37,7 +37,7 @@ Windows default capture links enter the same manager queues through
 | `WindowsCaptureIntegration.cs`, `CaptureDefaultWatcher.cs` | Per-user capability/ProgID registration and URI validation; Windows owns the protected default choice. Read-only registry notifications update PrintScreen policy after owner selection. [Integration](WINDOWS-CAPTURE-DEFAULT.md). |
 | `PerformanceTrace.cs` | Input-to-first-render stages for capture overlays and editors. Carries the keyboard event timestamp through dispatch, records capture/construction/render times, and writes to the bounded session log on a worker. See [performance evidence](PERFORMANCE.md). |
 | `SnipManager.cs` | One snip end-to-end: hide thumbs → capture → overlay → crop → save + clipboard → spawn thumbnail. |
-| `SnipOverlay.xaml` | Fullscreen selection UI with three pick modes: drag a **region**, click a **window** (`EnumWindows` + DWM frame bounds, cloaked windows filtered), click a **screen**. Screenshots and recordings use cached opaque selectors over frozen pixels. Pointer updates coalesce to one compositor frame. The recording begins live after selection. Physical-pixel coordinates remain independent of display scaling. The old transparent constructor is retained but is not the recording entry path. |
+| `SnipOverlay.xaml` | Fullscreen selection UI with three pick modes: drag a **region**, click a **window** (`EnumWindows` + DWM frame bounds, cloaked windows filtered), click a **screen**. Screenshots and recordings use cached opaque selectors over frozen pixels. Each cached selector is one window per monitor: the overlay on the cursor's monitor (mode bar, keyboard, modal loop) plus a `SelectorPane` on every other monitor that draws its part and forwards the mouse. Never let a hardware-rendered selector window span monitors: WPF leaked one desktop-sized GPU buffer per show of such a window (25 MB per snip on 3 × 1080p, 1.4 GB after two days; `test-hotkey.ps1` checks it). Pointer updates coalesce to one compositor frame. The recording begins live after selection. Physical-pixel coordinates remain independent of display scaling. The old transparent constructor is retained but is not the recording entry path. |
 | `FloatingThumb.xaml` | Pinned thumbnail, bottom-right **of the monitor the capture came from**. Click = open editor (and self-dismiss), drag = `DoDragDrop` FileDrop, auto-fades after the configured timeout, hover pauses. Position is applied with `SetWindowPos` in physical pixels via `Monitors`, and stacking compares physical tops — `Window.Left/Top` converts DIPs using the *source* monitor's DPI and lands wrong across mixed-scaling displays. |
 | `Monitors.cs` | Per-monitor work areas and DPI scale (`MonitorFromPoint` / `GetMonitorInfo` / `GetDpiForMonitor`). Exists because WPF only exposes `SystemParameters.WorkArea`, which is the primary monitor. |
 | `EditorWindow.xaml` | Frameless annotation editor. The `Surface` grid is kept at 1 DIP == 1 px, so a 96-DPI `RenderTargetBitmap` of it (`Composite()`) is a pixel-exact output. Every tool adds an element to the `Ink` canvas and the shared undo stack; crop and pixelate bake from the live composite. Anything that must *not* reach the export (image hairline, crop pill) lives outside `Surface`; crop/redact outlines inside it are divided by the zoom so they keep a constant on-screen weight. One toolbar row: colours and stroke sizes sit inline when the bar is wide enough and fold behind a colour chip + flyout when it isn't, which is what lets a small snip open in a small window. |
@@ -49,7 +49,7 @@ Windows default capture links enter the same manager queues through
 | `HistoryWindow.xaml` | Capture history from the tray. Virtualized file list, name/date search, type filters, screenshot/video preview and existing editor/trim handoff. Folder scanning and decoding run on workers; a watcher debounces refreshes and a revision guards stale previews. |
 | `TrayIcon.cs` | WinForms `NotifyIcon`, menu, runtime-drawn fallback glyph. |
 | `StartupManager.cs` | HKCU `Run` key toggle. |
-| `Util.cs` | PNG save, clipboard retry wrappers (image / file / text), OCR (`Windows.Media.Ocr`, upscaled input, language fallback chain). |
+| `Util.cs` | PNG save, clipboard retry wrappers (image / file / text). |
 | `AutoCleanup.cs` | Opt-in: recycles `Snip *.png` / `Recording *.mp4` older than N days (save dir + `Recordings\`), via `SHFileOperation` `FOF_ALLOWUNDO` — Recycle Bin, never a hard delete. |
 | `RecordingHud.xaml`, `RecordingHudLayout.cs` | Recording controls with labels, elapsed/paused state and safety shortcuts. Placement and drag clamping use one real monitor's work area, never the combined desktop rectangle. Prefer outside the recording; fullscreen puts controls inside. WGC excludes the HUD. Compatibility backends clear embedded affinity so controls may be recorded rather than becoming a black box. Border strips stay outside. |
 | `TrimWindow.xaml` | Filmstrip trim editor: draggable in/out handles, playhead, time bubble, selection-bounded playback. Drags never seek per pixel — visuals are instant, the `MediaElement` preview follows on a ~90 ms throttle. Filmstrip tiles are sized to the clip's aspect (from `MediaElement.NaturalVideoWidth/Height`) and tiled to fill the timeline, rebuilt on a debounced resize. Handles sit *inside* the kept range (QuickTime-style) and a grab keeps its offset, so a handle never jumps to the cursor. Errors show inline, not in a dialog. |
@@ -169,12 +169,14 @@ survive the reboot and suppress the next logon's start.
   scaled visually, so output never depends on display scaling.
 - **No dialogs**: closing the editor saves silently and refreshes the
   clipboard. This is a product decision, not an oversight.
-- **OCR/WinRT & the TFM**: `net8.0-windows10.0.22621.0` (OCR flavor) pulls the
-  Windows SDK projection (~24 MB in the single-file exe) for
-  `Windows.Media.Ocr` and `Windows.Graphics.Capture`; 22621 specifically for
-  `IsBorderRequired`. `SupportedOSPlatformVersion` stays 10.0.19041 — newer
-  APIs are try/caught. The lite flavor stays on plain `net8.0-windows` and
-  records via Desktop Duplication instead of WGC.
+- **WinRT & the TFM**: `net8.0-windows10.0.22621.0` (`-p:EnableWinRT=true`)
+  pulls the Windows SDK projection (~24 MB in the single-file exe) for
+  `Windows.Graphics.Capture`; 22621 specifically for `IsBorderRequired`.
+  `SupportedOSPlatformVersion` stays 10.0.19041 — newer APIs are try/caught.
+  The lite flavor stays on plain `net8.0-windows` and records via Desktop
+  Duplication instead of WGC. OCR was removed on 2026-11-30; the WinRT flavor
+  still publishes as `WinSnipper-OCR.exe` because the elevated task, Run value
+  and capture registration name that file.
 - **WinRT + STA**: never block on WinRT async from the UI thread
   (`.GetResult()` deadlocks). Await it.
 - **Recording controls must stay reachable.** Work-area placement and drag
